@@ -1,0 +1,15 @@
+# Virtual environments & caches
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+.ipynb_checkpoints/
+
+# Raw dataset (keep repo light; document download source in README)
+data/*.csv
+
+# OS & IDE files
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
