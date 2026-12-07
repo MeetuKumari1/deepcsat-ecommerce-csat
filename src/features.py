@@ -2,9 +2,11 @@ import os
 import joblib
 import numpy as np
 import pandas as pd
+from sklearn.decomposition import TruncatedSVD
+from sklearn.feature_extraction.text import TfidfVectorizer
 from sklearn.model_selection import train_test_split
-from sklearn.preprocessing import OneHotEncoder, RobustScaler
-from sentence_transformers import SentenceTransformer
+from sklearn.pipeline import make_pipeline
+from sklearn.preprocessing import Normalizer, OneHotEncoder, RobustScaler
 
 NUM_COLS = [
     "has_remark", "has_order_id", "has_order_details", "has_handling_time",
@@ -60,7 +62,11 @@ def engineer_features(df: pd.DataFrame) -> pd.DataFrame:
     data["dow_cos"] = np.cos(2 * np.pi * dow / 7.0).astype(np.float32)
 
     # 5. Price & text length features
-    data["log_item_price"] = np.log1p(pd.to_numeric(data["Item_price"], errors="coerce").clip(lower=0)).fillna(0).astype(np.float32)
+    data["log_item_price"] = (
+        np.log1p(pd.to_numeric(data["Item_price"], errors="coerce").clip(lower=0))
+        .fillna(0)
+        .astype(np.float32)
+    )
     remarks_clean = data["Customer Remarks"].fillna("").astype(str).str.strip()
     data["remark_char_len"] = np.log1p(remarks_clean.str.len()).astype(np.float32)
     data["remark_word_count"] = np.log1p(remarks_clean.str.split().str.len()).astype(np.float32)
@@ -113,18 +119,24 @@ def prepare_multimodal_datasets(csv_path: str, artifact_path: str = "artifacts/p
         cat_val[f"{col}_input"] = df.iloc[idx_val][col].map(mapping).fillna(0).astype(np.int64).values
         cat_test[f"{col}_input"] = df.iloc[idx_test][col].map(mapping).fillna(0).astype(np.int64).values
 
-    st_model = SentenceTransformer("all-MiniLM-L6-v2")
+    # 384-d TF-IDF + TruncatedSVD semantic embeddings (pure Python/scikit-learn, no Rust DLLs)
+    text_embedder = make_pipeline(
+        TfidfVectorizer(max_features=10000, ngram_range=(1, 2), sublinear_tf=True),
+        TruncatedSVD(n_components=384, random_state=42),
+        Normalizer(copy=False),
+    )
+    train_remarks = df.iloc[idx_train]["remarks_clean"]
+    non_empty_train = train_remarks[train_remarks.str.len() > 0].tolist()
+    text_embedder.fit(non_empty_train)
 
     def encode_remarks(series: pd.Series) -> np.ndarray:
         embs = np.zeros((len(series), 384), dtype=np.float32)
         mask = series.str.len() > 0
         if mask.any():
-            embs[mask.values] = st_model.encode(
-                series[mask].tolist(), batch_size=256, show_progress_bar=True, normalize_embeddings=True
-            )
+            embs[mask.values] = text_embedder.transform(series[mask].tolist()).astype(np.float32)
         return embs
 
-    X_txt_train = encode_remarks(df.iloc[idx_train]["remarks_clean"])
+    X_txt_train = encode_remarks(train_remarks)
     X_txt_val = encode_remarks(df.iloc[idx_val]["remarks_clean"])
     X_txt_test = encode_remarks(df.iloc[idx_test]["remarks_clean"])
 
@@ -132,6 +144,7 @@ def prepare_multimodal_datasets(csv_path: str, artifact_path: str = "artifacts/p
     joblib.dump({
         "scaler": scaler,
         "ohe": ohe,
+        "text_embedder": text_embedder,
         "num_cols": NUM_COLS,
         "low_card_cols": LOW_CARD_COLS,
         "high_card_cols": HIGH_CARD_COLS,
@@ -146,7 +159,7 @@ def prepare_multimodal_datasets(csv_path: str, artifact_path: str = "artifacts/p
     return (train_dict, y_train), (val_dict, y_val), (test_dict, y_test), cat_cardinalities
 
 
-def transform_single_record(record_df: pd.DataFrame, prep: dict, st_model: SentenceTransformer) -> dict:
+def transform_single_record(record_df: pd.DataFrame, prep: dict) -> dict:
     """Transforms a 1-row DataFrame into model-ready numpy inputs for live inference."""
     df = engineer_features(record_df)
     X_num = prep["scaler"].transform(df[prep["num_cols"]])
@@ -155,7 +168,7 @@ def transform_single_record(record_df: pd.DataFrame, prep: dict, st_model: Sente
 
     remark_text = df["remarks_clean"].iloc[0]
     if len(remark_text) > 0:
-        X_txt = st_model.encode([remark_text], normalize_embeddings=True).astype(np.float32)
+        X_txt = prep["text_embedder"].transform([remark_text]).astype(np.float32)
     else:
         X_txt = np.zeros((1, 384), dtype=np.float32)
 
@@ -164,4 +177,3 @@ def transform_single_record(record_df: pd.DataFrame, prep: dict, st_model: Sente
         for col in prep["high_card_cols"]
     }
     return {"tabular_num_input": X_tab, "text_emb_input": X_txt, **cats}
-    

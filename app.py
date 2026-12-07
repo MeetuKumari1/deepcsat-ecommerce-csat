@@ -3,7 +3,6 @@ import numpy as np
 import pandas as pd
 import streamlit as st
 import torch
-from sentence_transformers import SentenceTransformer
 
 from src.features import transform_single_record
 from src.model import DeepCSATMultiModalANN
@@ -23,15 +22,14 @@ def load_artifacts():
     )
     model.load_state_dict(checkpoint["model_state_dict"])
     model.eval()
-    st_model = SentenceTransformer("all-MiniLM-L6-v2")
-    return prep, model, st_model
+    return prep, model
 
 
 st.title("DeepCSAT: E-Commerce Customer Satisfaction Predictor")
 st.markdown("Predicts **CSAT Score (1–5)** using a **Two-Branch Multi-Modal ANN** combining operational ticket metrics and customer remarks.")
 
 try:
-    prep, model, st_model = load_artifacts()
+    prep, model = load_artifacts()
 except FileNotFoundError:
     st.error("Model artifacts not found. Run `notebooks/DeepCSAT_Modeling.ipynb` first to generate `artifacts/preprocessor.joblib` and `artifacts/deepcsat_model.pt`.")
     st.stop()
@@ -89,7 +87,7 @@ if submitted:
         "Agent Shift": agent_shift,
     }])
 
-    inputs = transform_single_record(sample, prep, st_model)
+    inputs = transform_single_record(sample, prep)
     with torch.no_grad():
         tab_t = torch.tensor(inputs["tabular_num_input"], dtype=torch.float32)
         txt_t = torch.tensor(inputs["text_emb_input"], dtype=torch.float32)
